@@ -554,6 +554,174 @@ class _ChatPageState extends State<ChatPage> {
     return '$v B';
   }
 
+  /// 常用回复语：底部弹窗列出管理后台维护的「全局(0)+当前会话项目」短语，
+  /// 可搜索(服务端同时匹配标题与内容)；点一条追加进回复输入框(有草稿不覆盖)，
+  /// 并后台上报一次使用计数作排序参考
+  void _openCannedSheet() {
+    setState(() => _attachOpen = false);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) {
+        final s = AppStrings.current;
+        // 弹窗局部状态：打开即拉一次，配额百条内不分页，搜索交给服务端重查
+        final items = <Map<String, dynamic>>[];
+        var keyword = '';
+        var loading = false;
+        var booted = false;
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.7,
+          minChildSize: 0.4,
+          maxChildSize: 0.92,
+          builder: (bodyCtx, scrollCtrl) => StatefulBuilder(
+            builder: (context, setSheet) {
+              Future<void> load() async {
+                if (loading) return;
+                setSheet(() => loading = true);
+                try {
+                  final data = await _app.api.get('/admin/canned/list', query: {
+                    if (keyword.isNotEmpty) 'keyword': keyword,
+                    if (_conv.projectId > 0) 'project_id': '${_conv.projectId}',
+                  });
+                  final rows = <Map<String, dynamic>>[
+                    if (data is Map && data['list'] is List)
+                      for (final e in data['list'] as List)
+                        if (e is Map) Map<String, dynamic>.from(e),
+                  ];
+                  setSheet(() {
+                    items
+                      ..clear()
+                      ..addAll(rows);
+                    loading = false;
+                  });
+                } catch (e) {
+                  setSheet(() => loading = false);
+                  if (mounted) {
+                    showSnack(this.context,
+                        e is ApiException ? e.message : e.toString(),
+                        error: true);
+                  }
+                }
+              }
+
+              void pick(Map<String, dynamic> c) {
+                final content = asString(c['content']);
+                if (content.isEmpty) return;
+                // 追加而非替换：输入框里可能已经打了一半话
+                final cur = _replyCtrl.text;
+                if (cur.trim().isEmpty) {
+                  _replyCtrl.text = content;
+                } else {
+                  final sep = cur.endsWith('\n') ? '' : '\n';
+                  _replyCtrl.text = cur + sep + content;
+                }
+                _replyCtrl.selection =
+                    TextSelection.collapsed(offset: _replyCtrl.text.length);
+                if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                // 计数只是排序参考，失败不打断编辑
+                _app.api
+                    .post('/admin/canned/use', data: {'id': c['id']})
+                    .catchError((_) {});
+              }
+
+              if (!booted) {
+                booted = true;
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => load());
+              }
+
+              return Column(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(top: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      s.cannedTitle,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                    child: TextField(
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (v) {
+                        keyword = v.trim();
+                        load();
+                      },
+                      decoration: InputDecoration(
+                        hintText: s.cannedSearchHint,
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: items.isEmpty
+                        ? (loading
+                            ? const Center(
+                                child: CircularProgressIndicator())
+                            : EmptyState(
+                                icon: Icons.chat_bubble_outline_rounded,
+                                text: s.cannedEmpty,
+                              ))
+                        : ListView.separated(
+                            controller: scrollCtrl,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 6),
+                            itemCount: items.length,
+                            separatorBuilder: (_, __) =>
+                                const Divider(height: 1, indent: 56),
+                            itemBuilder: (context, i) {
+                              final c = items[i];
+                              return ListTile(
+                                dense: true,
+                                leading: const Icon(
+                                  Icons.chat_bubble_outline_rounded,
+                                ),
+                                title: Text(
+                                  asString(c['title']),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  asString(c['content']),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => pick(c),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _loadMessages({
     bool initial = false,
     bool silent = false,
@@ -1827,10 +1995,18 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 用户信息面板：字段与 Web 管理端弹窗一致（姓名/账号/手机号/邮箱/外部用户ID/项目/注册时间/备注）
+  /// 姓名/邮箱为空时开放就地补充（客服与管理员皆可，走 /admin/user/supplement）；非空一律只读不可改
   void _showUserInfoSheet() {
     final detail = _userDetail;
     if (detail == null) return;
     final s = AppStrings.of(context);
+    final api = _app.api;
+    // 可变的当前档案：保存成功后回填，弹层内即时由可编辑转回只读
+    UserDetail cur = detail;
+    final nameCtrl = TextEditingController(text: detail.name);
+    final emailCtrl = TextEditingController(text: detail.email);
+    bool saving = false;
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1839,113 +2015,243 @@ class _ChatPageState extends State<ChatPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (sheetCtx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(top: 10),
-                decoration: BoxDecoration(
-                  color: AppColors.borderStrong,
-                  borderRadius: BorderRadius.circular(2),
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            // 字段当前为空即开放补充（客服与管理员一致）；非空时走只读分支不可改
+            final editName = cur.name.trim().isEmpty;
+            final editEmail = cur.email.trim().isEmpty;
+
+            Future<void> save() async {
+              if (saving) return;
+              final n = nameCtrl.text.trim();
+              final e = emailCtrl.text.trim();
+              final body = <String, dynamic>{'id': cur.id};
+              if (editName && n.isNotEmpty) body['name'] = n;
+              if (editEmail && e.isNotEmpty) body['email'] = e;
+              // 未填写任何内容：不提交，避免把已有值覆盖为空
+              if (body.length <= 1) return;
+              setSheetState(() => saving = true);
+              try {
+                await api.post('/admin/user/supplement', data: body);
+                final updated = UserDetail(
+                  id: cur.id,
+                  account: cur.account,
+                  name: editName ? n : cur.name,
+                  phone: cur.phone,
+                  email: editEmail ? e : cur.email,
+                  avatar: cur.avatar,
+                  externalUserId: cur.externalUserId,
+                  remark: cur.remark,
+                  createTime: cur.createTime,
+                  platform: cur.platform,
+                );
+                cur = updated;
+                if (mounted) {
+                  setState(() {
+                    _userDetail = updated;
+                    // 会话标题/气泡署名取自 conv.userName，补姓名后同步刷新
+                    if (editName && n.isNotEmpty) {
+                      _conv = _conv.copyWith(userName: n);
+                    }
+                  });
+                }
+                setSheetState(() => saving = false);
+                showSnack(ctx, s.contactSaved);
+              } catch (err) {
+                setSheetState(() => saving = false);
+                showSnack(ctx, err.toString(), error: true);
+              }
+            }
+
+            // 只读展示行（复用 _UserInfoRow）之外的可编辑行：布局与只读行对齐（label 96 + 内容）
+            Widget editableRow(
+              String label,
+              TextEditingController ctrl,
+              TextInputType kb,
+            ) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textDim,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: ctrl,
+                        keyboardType: kb,
+                        textInputAction: TextInputAction.done,
+                        style: const TextStyle(fontSize: 13),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          labelText: label,
+                          labelStyle: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textMute,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  s.userInfo,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+              );
+            }
+
+            return SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(top: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-                  child: Column(
-                    children: [
-                      _UserInfoRow(
-                        label: s.userName,
-                        value: detail.name.isEmpty ? '-' : detail.name,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      s.userInfo,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                       ),
-                      _UserInfoRow(
-                        label: s.userAccount,
-                        value: detail.account.isEmpty ? '-' : detail.account,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        10,
+                        16,
+                        MediaQuery.of(ctx).viewInsets.bottom + 20,
                       ),
-                      _UserInfoRow(
-                        label: s.userPhone,
-                        value: detail.phone.isEmpty ? '-' : detail.phone,
-                      ),
-                      _UserInfoRow(
-                        label: s.userEmail,
-                        value: detail.email.isEmpty ? '-' : detail.email,
-                      ),
-                      _UserInfoRow(
-                        label: s.userExternalId,
-                        value: detail.externalUserId.isEmpty
-                            ? '-'
-                            : detail.externalUserId,
-                      ),
-                      _UserInfoRow(
-                        label: s.userProject,
-                        value: _conv.projectName.isEmpty
-                            ? '-'
-                            : _conv.projectName,
-                      ),
-                      // 访问平台: 服务端按访客打开 H5 时的 User-Agent 识别, 未识别也占一行以表明不是漏字段
-                      _UserInfoRow(
-                        label: s.platformLabel,
-                        value: s.platformText(detail.platform),
-                      ),
-                      _UserInfoRow(
-                        label: s.userRegTime,
-                        value: detail.createTime == null
-                            ? '-'
-                            : fmtDateTime(detail.createTime),
-                      ),
-                      if (detail.remark.isNotEmpty)
-                        _UserInfoRow(label: s.userRemark, value: detail.remark),
-                      const SizedBox(height: 6),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Column(
                         children: [
-                          SizedBox(
-                            width: 92,
-                            child: Text(
-                              s.tags,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                color: AppColors.textMute,
-                                height: 1.6,
+                          if (editName)
+                            editableRow(
+                              s.userName,
+                              nameCtrl,
+                              TextInputType.name,
+                            )
+                          else
+                            _UserInfoRow(
+                              label: s.userName,
+                              value: cur.name.isEmpty ? '-' : cur.name,
+                            ),
+                          _UserInfoRow(
+                            label: s.userAccount,
+                            value: cur.account.isEmpty ? '-' : cur.account,
+                          ),
+                          _UserInfoRow(
+                            label: s.userPhone,
+                            value: cur.phone.isEmpty ? '-' : cur.phone,
+                          ),
+                          if (editEmail)
+                            editableRow(
+                              s.userEmail,
+                              emailCtrl,
+                              TextInputType.emailAddress,
+                            )
+                          else
+                            _UserInfoRow(
+                              label: s.userEmail,
+                              value: cur.email.isEmpty ? '-' : cur.email,
+                            ),
+                          _UserInfoRow(
+                            label: s.userExternalId,
+                            value: cur.externalUserId.isEmpty
+                                ? '-'
+                                : cur.externalUserId,
+                          ),
+                          _UserInfoRow(
+                            label: s.userProject,
+                            value: _conv.projectName.isEmpty
+                                ? '-'
+                                : _conv.projectName,
+                          ),
+                          // 访问平台: 服务端按访客打开 H5 时的 User-Agent 识别, 未识别也占一行以表明不是漏字段
+                          _UserInfoRow(
+                            label: s.platformLabel,
+                            value: s.platformText(cur.platform),
+                          ),
+                          _UserInfoRow(
+                            label: s.userRegTime,
+                            value: cur.createTime == null
+                                ? '-'
+                                : fmtDateTime(cur.createTime),
+                          ),
+                          if (cur.remark.isNotEmpty)
+                            _UserInfoRow(
+                              label: s.userRemark,
+                              value: cur.remark,
+                            ),
+                          const SizedBox(height: 6),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 92,
+                                child: Text(
+                                  s.tags,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    color: AppColors.textMute,
+                                    height: 1.6,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: _visitorTags.isEmpty
+                                    ? const Text(
+                                        '-',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: AppColors.textMute,
+                                        ),
+                                      )
+                                    : TagChips(tags: _visitorTags),
+                              ),
+                            ],
+                          ),
+                          // 存在可补充字段时给出保存入口
+                          if (editName || editEmail) ...[
+                            const SizedBox(height: 16),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton(
+                                onPressed: saving ? null : save,
+                                child: Text(s.save),
                               ),
                             ),
-                          ),
-                          Expanded(
-                            child: _visitorTags.isEmpty
-                                ? const Text(
-                                    '-',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: AppColors.textMute,
-                                    ),
-                                  )
-                                : TagChips(tags: _visitorTags),
-                          ),
+                          ],
                         ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      emailCtrl.dispose();
+    });
   }
 
   @override
@@ -2769,8 +3075,11 @@ class _ChatPageState extends State<ChatPage> {
         valueListenable: _replyCtrl,
         builder: (context, value, _) {
           final hasText = value.text.trim().isNotEmpty;
-          return Row(
-            children: [
+          // 格子多了一格后窄屏(小屏 Android/iPhone SE)一排装不下, 横向滑动兜底
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
               _attachTile(
                 icon: Icons.image_outlined,
                 label: s.attachImage,
@@ -2808,7 +3117,16 @@ class _ChatPageState extends State<ChatPage> {
                 enabled: !_sending,
                 onTap: _openDocSheet,
               ),
-            ],
+              // 常用回复语：管理后台维护的短语，点一条追加进输入框(可搜索)
+              const SizedBox(width: 18),
+              _attachTile(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: s.cannedTitle,
+                enabled: !_sending,
+                onTap: _openCannedSheet,
+              ),
+              ],
+            ),
           );
         },
       ),

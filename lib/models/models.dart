@@ -255,6 +255,7 @@ class Conversation {
     int? agentId,
     String? agentName,
     int? adminUnread,
+    String? userName,
   }) {
     return Conversation(
       id: id,
@@ -262,7 +263,7 @@ class Conversation {
       convKey: convKey,
       visitorId: visitorId,
       userId: userId,
-      userName: userName,
+      userName: userName ?? this.userName,
       title: title,
       status: status ?? this.status,
       aiPaused: aiPaused ?? this.aiPaused,

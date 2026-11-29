@@ -343,6 +343,10 @@ class AppStrings {
   String get docPickTitle => _t('docPickTitle');
   String get docSearchHint => _t('docSearchHint');
   String get docEmpty => _t('docEmpty');
+  // 「+」面板里的常用回复语：管理后台维护，客服点选插入输入框（可搜索）
+  String get cannedTitle => _t('cannedTitle');
+  String get cannedSearchHint => _t('cannedSearchHint');
+  String get cannedEmpty => _t('cannedEmpty');
   String docSendConfirm(String title) => _fmt('docSendConfirm', [title]);
   String docSendTitle(String title) => _fmt('docSendTitle', [title]);
   String get docSendHint => _t('docSendHint');
